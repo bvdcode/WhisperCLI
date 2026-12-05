@@ -34,20 +34,6 @@ namespace WhisperCLI.Tests
             Assert.That(input.FolderMode, Is.False);
         }
 
-        [Test]
-        public async Task ExplicitFileIsSelectedEvenWhenTranscriptExists()
-        {
-            string file = Path.Combine(_directory, "recording.mp3");
-            await File.WriteAllTextAsync(file, string.Empty);
-            await File.WriteAllTextAsync(Path.ChangeExtension(file, ".srt"), "Existing transcript");
-
-            TranscriptionInput? input = await ResolveAsync(new AppOptions { InputFilePath = file });
-
-            Assert.That(input, Is.Not.Null);
-            Assert.That(input!.Files.Select(media => media.FullName), Is.EqualTo(new[] { file }));
-            Assert.That(input.FolderMode, Is.False);
-        }
-
         [TestCase(true)]
         [TestCase(false)]
         public async Task CompletedFolderDoesNotSelectMicrophoneMode(bool namedFolder)

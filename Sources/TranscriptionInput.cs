@@ -1,4 +1,4 @@
 namespace WhisperCLI
 {
-    internal record TranscriptionInput(IReadOnlyList<FileInfo> Files, bool FolderMode);
+    internal record TranscriptionInput(IReadOnlyList<MediaFile> Files, bool FolderMode);
 }

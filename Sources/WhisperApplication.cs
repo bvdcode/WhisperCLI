@@ -157,7 +157,7 @@ namespace WhisperCLI
         }
 
         private static async Task<List<FileInfo>> TranscribeFilesAsync(
-            IReadOnlyList<FileInfo> inputFiles,
+            IReadOnlyList<MediaFile> inputFiles,
             Task<WhisperProcessor> processorTask,
             WhisperVadProcessor? vad,
             bool detectLanguage,
@@ -171,7 +171,8 @@ namespace WhisperCLI
             FileTranscriber transcriber = new(logger, vad, detectLanguage);
             for (int i = 0; i < inputFiles.Count; i++)
             {
-                FileInfo inputFile = inputFiles[i];
+                MediaFile mediaFile = inputFiles[i];
+                FileInfo inputFile = mediaFile.File;
                 string outputPath = TranscriptFormatter.GetOutputPath(inputFile, format);
                 if (skipExisting && File.Exists(outputPath))
                 {
@@ -180,7 +181,7 @@ namespace WhisperCLI
                 }
 
                 logger.Information("Processing file {current}/{total}: {inputFile}", i + 1, inputFiles.Count, inputFile.FullName);
-                FileInfo result = await transcriber.TranscribeAudioAsync(inputFile, processor, format, token).ConfigureAwait(false);
+                FileInfo result = await transcriber.TranscribeAudioAsync(mediaFile, processor, format, token).ConfigureAwait(false);
                 results.Add(result);
             }
 

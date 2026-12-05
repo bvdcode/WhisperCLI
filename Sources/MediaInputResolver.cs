@@ -1,4 +1,5 @@
 using Serilog;
+using Serilog.Events;
 using Xabe.FFmpeg;
 
 namespace WhisperCLI
@@ -43,13 +44,29 @@ namespace WhisperCLI
                 return null;
             }
 
-            return new TranscriptionInput([inputFile], false);
+            MediaFile? mediaFile = await ProbeAudioAsync(inputFile, false, logger, token);
+            if (mediaFile is null)
+            {
+                Environment.ExitCode = 1;
+                return null;
+            }
+
+            return new TranscriptionInput([mediaFile], false);
         }
 
         private static async Task<TranscriptionInput?> ScanFolderAsync(DirectoryInfo folder, AppOptions options, ILogger logger, CancellationToken token)
         {
             logger.Information("Scanning folder: {folderPath}", folder.FullName);
-            List<FileInfo> files = await GetMediaFilesAsync(folder, options.Recursive, options.Format, logger, token);
+            List<MediaFile> files = [];
+            foreach (FileInfo file in MediaFileScanner.EnumeratePending(folder, options.Recursive, options.Format, logger, token))
+            {
+                MediaFile? mediaFile = await ProbeAudioAsync(file, true, logger, token);
+                if (mediaFile is not null)
+                {
+                    files.Add(mediaFile);
+                }
+            }
+
             if (files.Count == 0)
             {
                 logger.Warning("No media files require transcription in folder: {folderPath}", folder.FullName);
@@ -60,27 +77,28 @@ namespace WhisperCLI
             return new TranscriptionInput(files, true);
         }
 
-        private static async Task<List<FileInfo>> GetMediaFilesAsync(DirectoryInfo folder, bool recursive, OutputFormat format, ILogger logger, CancellationToken token)
+        private static async Task<MediaFile?> ProbeAudioAsync(FileInfo file, bool folderMode, ILogger logger, CancellationToken token)
         {
-            List<FileInfo> mediaFiles = [];
-            foreach (FileInfo file in MediaFileScanner.EnumeratePending(folder, recursive, format, logger, token))
+            await FFmpegBootstrapper.EnsureAvailableAsync(logger, token).ConfigureAwait(false);
+            try
             {
-                await FFmpegBootstrapper.EnsureAvailableAsync(logger, token).ConfigureAwait(false);
-                try
+                IMediaInfo mediaInfo = await FFmpeg.GetMediaInfo(file.FullName, token);
+                token.ThrowIfCancellationRequested();
+                IAudioStream? audioStream = mediaInfo.AudioStreams.FirstOrDefault();
+                if (audioStream is null)
                 {
-                    IMediaInfo mediaInfo = await FFmpeg.GetMediaInfo(file.FullName, token);
-                    if (mediaInfo.AudioStreams.Any() || mediaInfo.VideoStreams.Any())
-                    {
-                        mediaFiles.Add(file);
-                    }
+                    logger.Write(folderMode ? LogEventLevel.Information : LogEventLevel.Error,
+                        "Skipping {inputFile}: no audio stream found.", file.FullName);
+                    return null;
                 }
-                catch (Exception ex)
-                {
-                    logger.Debug(ex, "Skipping non-media file: {filePath}", file.FullName);
-                }
-            }
 
-            return mediaFiles;
+                return new MediaFile(file, audioStream);
+            }
+            catch (Exception ex) when (folderMode && !token.IsCancellationRequested && ex is not OperationCanceledException)
+            {
+                logger.Debug(ex, "Skipping non-media file: {filePath}", file.FullName);
+                return null;
+            }
         }
     }
 }

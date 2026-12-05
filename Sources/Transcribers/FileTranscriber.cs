@@ -6,25 +6,18 @@ using Xabe.FFmpeg;
 
 namespace WhisperCLI.Transcribers
 {
-    public class FileTranscriber(ILogger _logger, WhisperVadProcessor? vad = null, bool detectLanguage = false)
+    internal class FileTranscriber(ILogger logger, WhisperVadProcessor? vad, bool detectLanguage)
     {
-        private async Task CheckFfmpegAsync(CancellationToken token)
+        private async Task<MemoryStream> ConvertToWaveStreamAsync(MediaFile mediaFile, CancellationToken token)
         {
-            await FFmpegBootstrapper.EnsureAvailableAsync(_logger, token).ConfigureAwait(false);
-        }
-
-        private async Task<MemoryStream> ConvertToWaveStreamAsync(FileInfo inputFile, CancellationToken token)
-        {
-            string targetFile = Path.Combine(AppPaths.ConversionsDirectory, $"{Path.GetFileNameWithoutExtension(inputFile.Name)}-{Guid.NewGuid():N}.wav");
-            bool isVideo = IsVideoFile(inputFile);
-            IConversion conversion = isVideo
-                ? await FFmpeg.Conversions.FromSnippet.ExtractAudio(inputFile.FullName, targetFile)
-                : await FFmpeg.Conversions.FromSnippet.Convert(inputFile.FullName, targetFile);
-
-            conversion.AddParameter("-ar 16000 -ac 1 -c:a pcm_s16le", ParameterPosition.PostInput);
+            string targetFile = Path.Combine(AppPaths.ConversionsDirectory, $"{Path.GetFileNameWithoutExtension(mediaFile.File.Name)}-{Guid.NewGuid():N}.wav");
+            IConversion conversion = FFmpeg.Conversions.New()
+                .AddStream(mediaFile.AudioStream)
+                .AddParameter($"-ar {SpeechChunker.SampleRate} -ac 1 -c:a pcm_s16le", ParameterPosition.PostInput)
+                .SetOutput(targetFile);
             conversion.OnProgress += (sender, args) =>
             {
-                _logger.Information("Converting media to wave: {argsPercent}%", args.Percent);
+                logger.Information("Converting media to wave: {argsPercent}%", args.Percent);
             };
             try
             {
@@ -41,38 +34,22 @@ namespace WhisperCLI.Transcribers
             }
         }
 
-        public async Task<FileInfo> TranscribeAudioAsync(FileInfo inputFile, Task<WhisperProcessor> processorTask, OutputFormat format, CancellationToken token)
+        public async Task<FileInfo> TranscribeAudioAsync(MediaFile mediaFile, WhisperProcessor processor, OutputFormat format, CancellationToken token)
         {
-            await using WhisperProcessor processor = await processorTask.ConfigureAwait(false);
-            return await TranscribeAudioAsync(inputFile, processor, format, token);
-        }
-
-        public async Task<FileInfo> TranscribeAudioAsync(FileInfo inputFile, WhisperProcessor processor, OutputFormat format, CancellationToken token)
-        {
-            await CheckFfmpegAsync(token);
-            await using MemoryStream waves = await ConvertToWaveStreamAsync(inputFile, token);
+            FileInfo inputFile = mediaFile.File;
+            await using MemoryStream waves = await ConvertToWaveStreamAsync(mediaFile, token);
             List<TranscriptSegment> segments = [];
             Stopwatch sw = Stopwatch.StartNew();
-            _logger.Information("Starting transcription for {inputFile}", inputFile.Name);
-            await foreach (TranscriptSegment result in SpeechTranscriber.ProcessAsync(waves, processor, vad, _logger, token, detectLanguage))
+            logger.Information("Starting transcription for {inputFile}", inputFile.Name);
+            await foreach (TranscriptSegment result in SpeechTranscriber.ProcessAsync(waves, processor, vad, logger, token, detectLanguage))
             {
                 segments.Add(result);
             }
-            _logger.Information("Elapsed: {el}", sw.Elapsed.ToString(@"hh\:mm\:ss"));
+            logger.Information("Elapsed: {el}", sw.Elapsed.ToString(@"hh\:mm\:ss"));
             string outputFilePath = TranscriptFormatter.GetOutputPath(inputFile, format);
             await File.WriteAllTextAsync(outputFilePath, TranscriptFormatter.Format(segments, format), Encoding.UTF8, token);
-            _logger.Information("Transcription complete. Output saved to: {outputFilePath}", outputFilePath);
+            logger.Information("Transcription complete. Output saved to: {outputFilePath}", outputFilePath);
             return new FileInfo(outputFilePath);
-        }
-
-        private static bool IsVideoFile(FileInfo inputFile)
-        {
-            return inputFile.Extension.Equals(".mp4", StringComparison.OrdinalIgnoreCase) ||
-                   inputFile.Extension.Equals(".mkv", StringComparison.OrdinalIgnoreCase) ||
-                   inputFile.Extension.Equals(".avi", StringComparison.OrdinalIgnoreCase) ||
-                   inputFile.Extension.Equals(".mov", StringComparison.OrdinalIgnoreCase) ||
-                   inputFile.Extension.Equals(".m4v", StringComparison.OrdinalIgnoreCase) ||
-                   inputFile.Extension.Equals(".webm", StringComparison.OrdinalIgnoreCase);
         }
     }
 }

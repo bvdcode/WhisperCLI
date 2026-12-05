@@ -8,7 +8,7 @@ $Executable = [System.IO.Path]::GetFullPath($Executable)
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $inputFile = Join-Path $OutputDirectory "silence.wav"
 $subtitleFile = [System.IO.Path]::ChangeExtension($inputFile, ".srt")
-[System.IO.File]::Delete($subtitleFile)
+[System.IO.File]::WriteAllText($subtitleFile, 'Existing transcript')
 
 $sampleRate = 16000
 $audioBytes = [byte[]]::new($sampleRate * 2)
@@ -36,11 +36,12 @@ $transcriptionOutput = (& $Executable -m TinyEn -l en -d 0 $inputFile 2>&1) -joi
 $transcriptionExitCode = $LASTEXITCODE
 Set-Content -LiteralPath (Join-Path $OutputDirectory "transcription.log") -Value $transcriptionOutput -Encoding utf8NoBOM
 if ($transcriptionExitCode -ne 0 -or -not (Test-Path -LiteralPath $subtitleFile) -or
+    [System.IO.File]::ReadAllText($subtitleFile) -ceq 'Existing transcript' -or
     -not $transcriptionOutput.Contains("Transcription complete", [StringComparison]::Ordinal)) {
     Write-Host $transcriptionOutput
     throw "The standalone executable failed to load its native runtime and transcribe audio."
 }
-Write-Host "Standalone native runtime and file transcription passed."
+Write-Host 'Standalone file transcription replaced the existing transcript for an explicit input.'
 
 $nestedDirectory = Join-Path $OutputDirectory 'nested'
 New-Item -ItemType Directory -Path $nestedDirectory -Force | Out-Null
@@ -61,13 +62,41 @@ Write-Host 'Completed recursive folder inputs were skipped before probing and mo
 
 $queueDirectory = Join-Path $OutputDirectory 'queue'
 New-Item -ItemType Directory -Path $queueDirectory -Force | Out-Null
+$ffmpeg = (Get-Command ffmpeg -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $ffmpeg) {
+    $ffmpegName = $IsWindows ? 'ffmpeg.exe' : 'ffmpeg'
+    $ffmpeg = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "WhisperCLI/FFmpeg/$ffmpegName"
+}
+$videoOnly = Join-Path $queueDirectory 'no-audio.mp4'
+$videoSubtitle = [System.IO.Path]::ChangeExtension($videoOnly, '.srt')
+[System.IO.File]::Delete($videoSubtitle)
+& $ffmpeg -nostdin -v error -y -f lavfi -i 'color=size=160x120:rate=1:duration=1' -c:v mpeg4 -an $videoOnly
+if ($LASTEXITCODE -ne 0) { throw 'Failed to create the video-only fixture.' }
+
+$videoOutput = (& $Executable $videoOnly -d 0 2>&1) -join [Environment]::NewLine
+if ($LASTEXITCODE -ne 1 -or -not $videoOutput.Contains('no audio stream found', [StringComparison]::Ordinal) -or
+    $videoOutput.Contains('Creating WhisperProcessor', [StringComparison]::Ordinal) -or (Test-Path -LiteralPath $videoSubtitle)) {
+    Write-Host $videoOutput
+    throw 'An explicit file without audio must report an error before loading the model.'
+}
+
 [System.IO.File]::Delete((Join-Path $queueDirectory 'recording.srt'))
 Copy-Item -LiteralPath $inputFile -Destination (Join-Path $queueDirectory 'recording.wav') -Force
-Copy-Item -LiteralPath $inputFile -Destination (Join-Path $queueDirectory 'recording.mp3') -Force
+$audiobook = Join-Path $queueDirectory 'recording.m4b'
+& $ffmpeg -nostdin -v error -y -i $inputFile -c:a aac -ar 44100 -f ipod $audiobook
+if ($LASTEXITCODE -ne 0) { throw 'Failed to create the M4B audio fixture.' }
+$videoWithAudio = Join-Path $queueDirectory 'with-audio.mp4'
+$videoWithAudioSubtitle = [System.IO.Path]::ChangeExtension($videoWithAudio, '.srt')
+[System.IO.File]::Delete($videoWithAudioSubtitle)
+& $ffmpeg -nostdin -v error -y -i $videoOnly -i $audiobook -map 0:v:0 -map 1:a:0 -c copy $videoWithAudio
+if ($LASTEXITCODE -ne 0) { throw 'Failed to add audio to the video fixture.' }
+
 $queueOutput = (& $Executable --folder $queueDirectory -r -m TinyEn -l en -d 0 2>&1) -join [Environment]::NewLine
-if ($LASTEXITCODE -ne 0 -or ([regex]::Matches($queueOutput, 'Starting transcription for')).Count -ne 1 -or
-    -not $queueOutput.Contains('transcript already exists', [StringComparison]::Ordinal)) {
+if ($LASTEXITCODE -ne 0 -or -not $queueOutput.Contains('Starting transcription for recording.m4b', [StringComparison]::Ordinal) -or
+    ([regex]::Matches($queueOutput, 'Starting transcription for')).Count -ne 2 -or -not (Test-Path -LiteralPath $videoWithAudioSubtitle) -or
+    -not $queueOutput.Contains('transcript already exists', [StringComparison]::Ordinal) -or
+    -not $queueOutput.Contains('no audio stream found', [StringComparison]::Ordinal) -or (Test-Path -LiteralPath $videoSubtitle)) {
     Write-Host $queueOutput
-    throw 'An output created earlier in the queue must not be transcribed again.'
+    throw 'Folder processing must skip video without audio and avoid duplicate transcripts.'
 }
-Write-Host 'Folder processing rechecked existing transcripts before each queued file.'
+Write-Host 'Folder processing transcribed the M4B and the video with audio, skipped the video without audio, and rechecked existing transcripts.'
